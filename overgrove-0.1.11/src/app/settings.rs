@@ -1,0 +1,459 @@
+//! Settings, accounts, privacy, about, and bug reports.
+use super::*;
+use crate::{config, report, update};
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Part {
+    #[default]
+    Game,
+    Appearance,
+    Privacy,
+    About,
+}
+const PRIVACY: [(&str, &str); 6] = [
+    ("Overgrove keeps to this PC", "Your instances, worlds, skins, settings and logs are files in Overgrove's folder. There is no Overgrove server, no account with us, no statistics and no advertising."),
+    ("What it talks to", "Mojang and Microsoft, for the game, for signing in and for the list of your Realms. Fabric, Quilt, Forge and NeoForge, when you use them. Modrinth, when you browse, add or update something. Horizon's library and its files on GitHub, when an instance uses Horizon. Adoptium, when you install its Java. mclo.gs, when you share a log. GitHub, to look for a new Overgrove. The servers you save, to ask who is online. Each of them sees your internet address, as any website does."),
+    ("Signing in", "You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it."),
+    ("Discord", "Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn any of this off under Game."),
+    ("Bug reports", "Nothing is sent by itself. A report opens in your browser with your Windows name, keys and network addresses taken out, and you decide whether to post it. Sharing a log uploads it to mclo.gs, cleaned in the same way, where anyone with the link can read it."),
+    ("Leaving", "Uninstalling keeps your worlds. To remove everything, uninstall and then delete Overgrove's folder."),
+];
+
+impl App {
+    pub(super) fn microsoft(&self) -> Option<String> {
+        self.accounts.current().filter(|a| a.kind == AccountKind::Microsoft).map(|a| a.id.clone())
+    }
+    pub(super) fn sign_in(&mut self) {
+        self.signin = Some(SignIn::start(&self.store.root, config::MICROSOFT_APP));
+    }
+    /// Called each tick: opens the browser once, and notices when sign-in is over.
+    pub(super) fn watch_signin(&mut self) {
+        let Some(s) = &self.signin else { return };
+        match s.status() {
+            SignInStatus::Done(a) => {
+                self.signin = None;
+                self.accounts = Accounts::open(&self.store.root);
+                self.capes = None;
+                self.say(format!("Signed in as {}.", a.name));
+            }
+            SignInStatus::Failed(e) => {
+                self.signin = None;
+                if e != "Cancelled" {
+                    self.say(e);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn settings_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, end: f32) {
+        let mut bx = x - 4.0;
+        for (p, n) in [(Part::Game, "Game"), (Part::Appearance, "Appearance"), (Part::Privacy, "Privacy"), (Part::About, "About")] {
+            let bw = u.measure(n, 15.0, true) + 26.0;
+            if self.choice(u, n, r(bx, y, bw, 40.0), self.part == p) {
+                self.part = p;
+                u.scroll_to("settings part", 0.0);
+            }
+            bx += bw + 4.0;
+        }
+        let v = r(x - 12.0, y + 54.0, iw + 24.0, end - y - 54.0);
+        match self.part {
+            Part::Game => self.game_part(u, v),
+            Part::Appearance => self.appearance_part(u, v),
+            Part::Privacy => self.privacy_part(u, v),
+            Part::About => self.about_part(u, v),
+        }
+    }
+    pub(super) fn accounts_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, end: f32) {
+        self.accounts_part(u, r(x - 12.0, y, iw + 24.0, end - y));
+    }
+    fn game_part(&mut self, u: &mut Ui, v: Rect) {
+        let t = u.theme;
+        let tall = u.last_height("settings game");
+        let off = u.scroll("settings part", v, tall);
+        u.clip_to(Some(v));
+        let (x, iw) = (v.x + 12.0, v.w - 34.0);
+        let mut y = v.y - off;
+        u.text("Memory for Minecraft", x, y + 6.0, iw - 180.0, 15.0, true, t.ink);
+        u.text(&format!("This PC has {:.0} GB. Big modpacks need more", win::memory() as f32 / 1024.0), x, y + 27.0, iw - 180.0, 13.0, false, t.soft);
+        let m = self.store.settings.memory_mb;
+        let most = win::memory().saturating_sub(2048).max(2048);
+        if u.button("less", r(x + iw - 172.0, y + 4.0, 42.0, 42.0), Kind::Quiet, Some("minus"), "", "Less memory", m > 1024) {
+            self.store.settings.memory_mb = m - 512;
+            self.save();
+        }
+        u.centred(&format!("{:.1} GB", m as f32 / 1024.0), r(x + iw - 130.0, y + 4.0, 88.0, 42.0), 15.0, true, t.ink);
+        if u.button("more", r(x + iw - 42.0, y + 4.0, 42.0, 42.0), Kind::Quiet, Some("plus"), "", "More memory", m + 512 <= most) {
+            self.store.settings.memory_mb = m + 512;
+            self.save();
+        }
+        y += 62.0;
+
+        u.text("Default Java arguments", x, y, iw, 15.0, true, t.ink);
+        u.text("Used when an instance has no custom arguments", x, y + 20.0, iw, 13.0, false, t.soft);
+        let mut jvm = std::mem::take(&mut self.default_jvm);
+        let enter = u.field("default jvm", r(x, y + 42.0, iw, 44.0), &mut jvm, "e.g. -XX:+UseG1GC", None);
+        if enter || jvm.text.trim() != self.store.settings.default_jvm_args {
+            self.store.settings.default_jvm_args = jvm.text.trim().into();
+            self.save();
+        }
+        self.default_jvm = jvm;
+        y += 98.0;
+
+        u.text("While you play", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut bx = x;
+        for (val, label) in [("keep", "Stay open"), ("minimize", "Minimize"), ("tray", "Only in the tray")] {
+            let bw = u.measure(label, 15.0, true) + 28.0;
+            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.store.settings.after_launch == val) {
+                self.store.settings.after_launch = val.into();
+                self.save();
+            }
+            bx += bw + 8.0;
+        }
+        let more = match self.store.settings.after_launch.as_str() {
+            "tray" => "The window closes, an icon waits by the clock, and Overgrove comes back when you quit the game",
+            "minimize" => "The window goes to the taskbar once the game opens",
+            _ => "The window stays behind the game and stops drawing",
+        };
+        y += 74.0 + u.block(more, x, y + 72.0, iw, 13.0, false, t.soft) + 16.0;
+
+        let s = self.store.settings.clone();
+        for (key, words, more, on) in [
+            ("default fullscreen", "Start Minecraft in full screen", "Applies unless an instance sets its own", s.default_fullscreen),
+            ("skin in game", "Show my skin in Minecraft", "Without a sign-in, only you see it", s.skin_in_game),
+            ("discord", "Discord Rich Presence", "Show Overgrove and Minecraft status in Discord", s.discord),
+            ("discord user", "Show @username in Discord", "Display your active account name", s.discord_username),
+            ("discord standby", "Show Standby when idle", "Switch status to Standby after 5 minutes", s.discord_standby),
+            ("updates on", "Look for updates to Overgrove", if config::REPOSITORY.is_empty() { "Starts once Overgrove is on GitHub" } else { "Once each time it opens" }, s.updates),
+        ] {
+            if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
+                let s = &mut self.store.settings;
+                match key {
+                    "default fullscreen" => s.default_fullscreen = !on,
+                    "skin in game" => s.skin_in_game = !on,
+                    "discord" => s.discord = !on,
+                    "discord user" => s.discord_username = !on,
+                    "discord standby" => s.discord_standby = !on,
+                    _ => s.updates = !on,
+                }
+                self.save();
+            }
+            y += 58.0;
+        }
+        if u.button("data", r(x, y + 10.0, 180.0, 42.0), Kind::Quiet, Some("folder"), "Overgrove's files", "", true) {
+            win::open(&self.store.root);
+        }
+        y += 62.0;
+        u.clip_to(None);
+        u.set_height("settings game", y - v.y + off);
+    }
+    fn appearance_part(&mut self, u: &mut Ui, v: Rect) {
+        let t = u.theme;
+        let tall = u.last_height("settings appearance");
+        let off = u.scroll("settings part", v, tall);
+        u.clip_to(Some(v));
+        let (x, iw) = (v.x + 12.0, v.w - 34.0);
+        let mut y = v.y - off;
+
+        u.text("Theme", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut bx = x;
+        for (val, label) in [("auto", "Auto (follow sky)"), ("light", "Light"), ("dark", "Dark")] {
+            let bw = u.measure(label, 14.0, true) + 28.0;
+            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.store.settings.theme_mode == val) {
+                self.store.settings.theme_mode = val.into();
+                self.save();
+            }
+            bx += bw + 8.0;
+        }
+        y += 80.0;
+
+        u.text("Text size", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut bx = x;
+        for (val, label) in [("tiny", "Very small"), ("small", "Small"), ("normal", "Normal"), ("large", "Large"), ("huge", "Very large")] {
+            let bw = u.measure(label, 15.0, true) + 24.0;
+            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.store.settings.text_size == val) {
+                self.store.settings.text_size = val.into();
+                self.save();
+            }
+            bx += bw + 4.0;
+        }
+        y += 80.0;
+
+        u.text("Accent colour", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut ax = x;
+        for (val, label, swatch) in [
+            ("forest", "Forest", hex(0x1E7A3E)),
+            ("ocean", "Ocean", hex(0x1D6FD8)),
+            ("cherry", "Cherry", hex(0xC93B76)),
+            ("amber", "Amber", hex(0xC47A14)),
+            ("violet", "Violet", hex(0x6D45C7)),
+        ] {
+            let bw = u.measure(label, 14.0, true) + 42.0;
+            let b = r(ax, y + 28.0, bw, 38.0);
+            let on = self.store.settings.accent == val;
+            let k = id(&format!("accent {val}"));
+            let (hover, _, chosen) = u.hit(k, b);
+            if on || hover {
+                u.fill(b, 12.0, t.sunk);
+            }
+            u.fill(r(b.x + 12.0, b.y + 13.0, 12.0, 12.0), 6.0, swatch);
+            u.text(label, b.x + 30.0, b.y + 10.0, bw - 34.0, 14.0, on, if on { t.ink } else { t.soft });
+            u.focus_ring(k, b, 12.0);
+            if chosen {
+                self.store.settings.accent = val.into();
+                self.save();
+            }
+            ax += bw + 6.0;
+        }
+        y += 80.0;
+
+        u.text("Sky time of day", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut tx = x;
+        for (val, label) in [("live", "Live clock"), ("day", "Day"), ("sunset", "Sunset"), ("night", "Night")] {
+            let bw = u.measure(label, 14.0, true) + 28.0;
+            if self.choice(u, label, r(tx, y + 28.0, bw, 38.0), self.store.settings.time_of_day == val) {
+                self.store.settings.time_of_day = val.into();
+                self.save();
+            }
+            tx += bw + 8.0;
+        }
+        y += 82.0;
+
+        let s = self.store.settings.clone();
+        for (key, words, more, on) in [
+            ("borderless", "Borderless window", if s.borderless { "Overgrove's own buttons, in the top row" } else { "The title bar of Windows" }, s.borderless),
+            ("motion", "Motion", if s.motion { "The world moves" } else { "Everything holds still" }, s.motion),
+            ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
+            ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
+            ("gpu accel", "GPU acceleration", if s.gpu_acceleration { "Hardware D3D11 rendering" } else { "Software WARP rendering" }, s.gpu_acceleration),
+            ("recent worlds", "Show recent worlds on Home", "Quick-play cards for your latest worlds", s.show_recent_worlds),
+            ("compact instances", "Compact instance list", "Fit more instances on screen at once", s.compact_instances),
+        ] {
+            if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
+                let s = &mut self.store.settings;
+                match key {
+                    "borderless" => s.borderless = !on,
+                    "motion" => s.motion = !on,
+                    "weather" => s.weather = !on,
+                    "animals" => s.animals = !on,
+                    "gpu accel" => s.gpu_acceleration = !on,
+                    "recent worlds" => s.show_recent_worlds = !on,
+                    _ => s.compact_instances = !on,
+                }
+                self.save();
+            }
+            y += 58.0;
+        }
+        u.clip_to(None);
+        u.set_height("settings appearance", y - v.y + off);
+    }
+    fn accounts_part(&mut self, u: &mut Ui, v: Rect) {
+        let t = u.theme;
+        let (x, iw) = (v.x + 12.0, v.w - 24.0);
+        let mut y = v.y;
+        if let Some(s) = self.signin.as_ref().map(|s| s.status()) {
+            match s {
+                SignInStatus::Waiting { url, code } => {
+                    y += u.block("Type this code on Microsoft's page. Overgrove never sees your password.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
+                    let cb = r(x, y, iw, 76.0);
+                    let k = id("auth code box");
+                    let (hover, _, chosen) = u.hit(k, cb);
+                    u.fill(cb, 18.0, if hover { t.hover } else { t.sunk });
+                    u.centred(&code, cb, 32.0, true, t.ink);
+                    u.named(k, &format!("Copy sign-in code {code}"));
+                    u.focus_ring(k, cb, 18.0);
+                    if hover {
+                        u.tip(cb, "Click to copy code");
+                    }
+                    if chosen {
+                        win::copy(&code);
+                        self.say(format!("Copied {code} to clipboard."));
+                    }
+                    y += 90.0;
+                    let half = (iw - 8.0) / 2.0;
+                    if u.button("copy code", r(x, y, half, 46.0), Kind::Primary, None, "Copy and open page", "", true) {
+                        win::copy(&code);
+                        win::browse(&url);
+                    }
+                    if u.button("cancel sign", r(x + half + 8.0, y, half, 46.0), Kind::Quiet, None, "Cancel", "", true) {
+                        self.signin.as_ref().unwrap().cancel();
+                        self.signin = None;
+                    }
+                }
+                SignInStatus::Working(w) => u.text(&w, x, y + 6.0, iw, 15.0, false, t.soft),
+                _ => {}
+            }
+            return;
+        }
+        for a in self.accounts.list.clone() {
+            let b = r(v.x, y, v.w, 60.0);
+            let on = self.accounts.selected == a.id;
+            let k = id(&a.id);
+            let (hover, _, chosen) = u.hit(k, r(b.x, b.y, b.w - 54.0, b.h));
+            if on || hover {
+                u.fill(b, 16.0, t.sunk);
+            }
+            u.state(k, on);
+            u.icon(if on { "check" } else { "user" }, x, y + 20.0, 20.0, if on { t.leaf } else { t.soft });
+            u.text(&a.name, x + 32.0, y + 12.0, iw - 90.0, 15.0, true, t.ink);
+            u.text(if a.kind == AccountKind::Microsoft { "Microsoft account" } else { "Offline" }, x + 32.0, y + 33.0, iw - 90.0, 13.0, false, t.soft);
+            u.focus_ring(k, b.grow(-2.0), 14.0);
+            if chosen {
+                if let Err(e) = self.accounts.select(&a.id) {
+                    self.say(e);
+                }
+                self.capes = None;
+            }
+            if u.button(&format!("forget {}", a.id), r(b.x + b.w - 50.0, y + 9.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", &format!("Remove {}", a.name), true) {
+                if let Err(e) = self.accounts.remove(&a.id) {
+                    self.say(e);
+                }
+                self.capes = None;
+            }
+            y += 64.0;
+        }
+        let ready = !config::MICROSOFT_APP.is_empty();
+        let owns = self.accounts.owns_game();
+        if !ready {
+            y += u.block("Signing in isn't open yet. Overgrove is waiting for Microsoft and Mojang to approve it. Until then Minecraft starts in its demo mode, and everything else works.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
+        } else if self.accounts.list.is_empty() {
+            y += u.block("Sign in with the Microsoft account that owns Minecraft to play the full game. Without one, Minecraft starts in its demo mode.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
+        }
+        if u.button("add microsoft", r(x, y + 4.0, iw, 48.0), if owns { Kind::Quiet } else { Kind::Primary }, Some("plus"), "Add a Microsoft account", "", ready) {
+            self.sign_in();
+        }
+        y += 72.0;
+        u.text("Offline profile", x, y, iw, 15.0, true, t.ink);
+        let more = if owns { "A name to play with when there's no internet, or in worlds that allow it." } else { "For people who own Minecraft. Add the Microsoft account that owns it first." };
+        y += 22.0 + u.block(more, x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
+        let outer = (u.live, u.alpha);
+        if !owns {
+            (u.live, u.alpha) = (false, u.alpha * 0.45);
+        }
+        let enter = u.field("offline name", r(x, y, iw - 92.0, 46.0), &mut self.offline, "Player name", None);
+        if u.button("add offline", r(x + iw - 84.0, y, 84.0, 46.0), Kind::Quiet, None, "Add", "", owns && self.offline.text.trim().len() >= 3) || enter && owns {
+            match self.accounts.add_offline(&self.offline.text) {
+                Ok(_) => self.offline.set(""),
+                Err(e) => self.say(e),
+            }
+        }
+        (u.live, u.alpha) = outer;
+    }
+    fn privacy_part(&mut self, u: &mut Ui, v: Rect) {
+        let t = u.theme;
+        let tall = u.last_height("privacy");
+        let off = u.scroll("settings part", v, tall);
+        u.clip_to(Some(v));
+        let (x, iw) = (v.x + 12.0, v.w - 34.0);
+        let mut y = v.y - off;
+        for (head, words) in PRIVACY {
+            u.text(head, x, y, iw, 15.0, true, t.ink);
+            y += 24.0 + u.block(words, x, y + 22.0, iw, 14.0, false, t.soft) + 16.0;
+        }
+        u.clip_to(None);
+        u.set_height("privacy", y - v.y + off);
+    }
+    fn about_part(&mut self, u: &mut Ui, v: Rect) {
+        let t = u.theme;
+        let (x, iw) = (v.x + 12.0, v.w - 24.0);
+        let mut y = v.y + 4.0;
+        u.icon("mark", x, y, 44.0, t.ink);
+        u.text("Overgrove", x + 58.0, y + 1.0, iw, 20.0, true, t.ink);
+        u.text(&format!("Version {}", config::VERSION), x + 58.0, y + 26.0, iw, 14.0, false, t.soft);
+        y += 66.0;
+        let public = !config::REPOSITORY.is_empty();
+        match self.newer.clone() {
+            Some(n) => {
+                if u.button("update now", r(x, y, iw, 48.0), Kind::Primary, Some("sync"), &format!("Update to {}", n.version), "", !self.busy("update")) {
+                    self.update_now(n);
+                }
+            }
+            None => {
+                if u.button("check now", r(x, y, iw, 48.0), Kind::Quiet, Some("sync"), "Look for an update", "", public) {
+                    self.look_for_update(true);
+                }
+            }
+        }
+        y += 58.0;
+        let half = (iw - 8.0) / 2.0;
+        if u.button("report bug", r(x, y, half, 46.0), Kind::Quiet, Some("edit"), "Report a bug", "", true) {
+            self.report(None);
+        }
+        if u.button("source", r(x + half + 8.0, y, half, 46.0), Kind::Quiet, None, "Source code", "", public) {
+            win::browse(&format!("https://github.com/{}", config::REPOSITORY));
+        }
+        y += 66.0;
+        u.block("Open source under the GNU GPL, version 3. The Inter typeface is under the SIL Open Font License. Forge is made by LexManos, who takes support at patreon.com/LexManos.\n\nNot an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Minecraft's textures are Mojang's and come from Mojang's own files.", x, y, iw, 13.0, false, t.soft);
+    }
+
+    pub(super) fn report(&mut self, crash: Option<String>) {
+        let log = match crash {
+            Some(c) => c,
+            None => self.current().and_then(|i| std::fs::read(self.store.log_path(&i.id)).ok()).map_or(String::new(), |b| String::from_utf8_lossy(&b[b.len().saturating_sub(40_000)..]).into_owned()),
+        };
+        self.report_log = log;
+        self.with_log = true;
+        self.what.set("");
+        self.open(Sheet::Report);
+    }
+    pub(super) fn report_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, foot: f32) {
+        let t = u.theme;
+        u.field("what", r(x, y, iw, 46.0), &mut self.what, "What went wrong?", None);
+        if u.switch("with log", r(x - 12.0, y + 56.0, iw + 24.0, 46.0), "Include the end of the log", "", self.with_log) {
+            self.with_log ^= true;
+        }
+        let about = self.current().map_or("No instance chosen".into(), |i| format!("{}, {} mods", describe(i), self.items.len()));
+        let body = report::write(&self.what.text, &about, if self.with_log { &self.report_log } else { "" });
+        let v = r(x, y + 112.0, iw, foot - y - 128.0);
+        u.fill(v, 14.0, t.sunk);
+        let inner = r(v.x + 14.0, v.y + 10.0, v.w - 20.0, v.h - 20.0);
+        let bh = u.block_height(&body, inner.w - 12.0, 13.0, false);
+        let off = u.scroll("report text", inner, bh);
+        u.clip_to(Some(inner));
+        u.block(&body, inner.x, inner.y - off, inner.w - 12.0, 13.0, false, t.ink);
+        u.clip_to(None);
+        let public = !config::REPOSITORY.is_empty();
+        if u.button("send report", r(x, foot, iw, 48.0), Kind::Primary, None, if public { "Open on GitHub" } else { "Copy the report" }, "", !self.what.text.trim().is_empty()) {
+            match report::address(&self.what.text, &body) {
+                Some(a) => win::browse(&a),
+                None => {
+                    win::copy(&body);
+                    self.say("Copied. Overgrove's GitHub page isn't public yet, so keep it until then.");
+                }
+            }
+            self.sheet = None;
+        }
+    }
+
+    pub(super) fn look_for_update(&mut self, asked: bool) {
+        self.later(update::look, move |a, r| match r {
+            Ok(Some(n)) => {
+                if !asked {
+                    a.say(format!("Overgrove v{} is ready. Click Update in the top bar to install it.", n.version));
+                }
+                a.newer = Some(n);
+            }
+            Ok(None) if asked => a.say("This is the newest Overgrove."),
+            Err(e) if asked => a.say(e),
+            _ => {}
+        });
+    }
+    pub(super) fn update_now(&mut self, n: update::Newer) {
+        if self.launch.is_some() || !self.background_runs.is_empty() {
+            self.say("Close the game first, then update.");
+            return;
+        }
+        let dir = self.store.root.join("cache");
+        self.job("update", &format!("Overgrove {}", n.version), move |tick| update::fetch(&n, &dir, tick), |a, file| {
+            // A game may have been started while it downloaded: restarting now would cut it off.
+            if a.launch.is_some() || !a.background_runs.is_empty() {
+                a.say("The update is downloaded. Close the game, then press Update again.");
+                return;
+            }
+            match update::swap(&file) {
+                Ok(()) => a.quit = true,
+                Err(e) => a.say(e),
+            }
+        });
+    }
+}

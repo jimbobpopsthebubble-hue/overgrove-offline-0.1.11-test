@@ -1,0 +1,30 @@
+[package]
+name = "overgrove-core"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The launching engine of Overgrove"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+ureq = { version = "3.6.1", default-features = false, features = ["gzip", "native-tls"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[dependencies.windows]
+version = "0.62.2"
+default-features = false
+features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Dns",
+    "Win32_Security_Cryptography",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+# Only so examples/try.rs can read its own peak memory.
+windows = { version = "0.62.2", default-features = false }
